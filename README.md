@@ -364,7 +364,7 @@ All **18** strategies — mix & match per combo step:
 
 <div align="center">
 
-# 🌐 251 AI Providers — 90+ Free
+# 🌐 265 AI Providers — 90+ Free
 
 </div>
 
