@@ -27,7 +27,7 @@ import {
   coerceProxyPayload,
   redactProxySecrets,
 } from "./proxies/mappers";
-import { isGlobalProxyEnabled, PROXY_ALIVE_PREDICATE } from "./proxies/guards";
+import { isGlobalProxyEnabled } from "./proxies/guards";
 export {
   hasBlockingProxyAssignment,
   hasBlockingProxyAssignmentForProvider,
@@ -38,7 +38,6 @@ import {
   clearRotationState,
   resetRotationCursor,
   normalizeRotationStrategy,
-  PROXY_ALIVE_PREDICATE,
   getScopeProxyPool,
   getScopeRotationStrategy,
   resolveProxyForConnectionFromRegistry,
@@ -682,147 +681,6 @@ export async function deleteProxyById(id: string, options?: { force?: boolean })
   backupDbFile("pre-write");
   bumpProxyRegistryGeneration();
   return result.changes > 0;
-}
-
-/**
- * #6246 fail-closed guard. Returns true when a connection would egress DIRECTLY
- * ONLY because its ASSIGNED proxy (account/provider/global scope) is dead/inactive
- * — i.e. the request must be BLOCKED, not silently sent on the real IP.
- *
- * Callers use this after `resolveProxyForConnection` returns a direct result: if
- * the operator assigned a proxy but every assigned proxy is dead, leaking the IP
- * is worse than failing the request. An explicit "proxy off" (global or per
- * connection) is a deliberate direct choice and is NOT treated as a leak. Read-only
- * and best-effort: any DB error fails OPEN (returns false) so a guard never breaks
- * the request path.
- */
-export function hasBlockingProxyAssignment(connectionId: string): boolean {
-  try {
-    const db = getDbInstance();
-
-    // Explicit global "proxy off" → direct is intended, never a leak.
-    const globalRow = db
-      .prepare("SELECT value FROM key_value WHERE namespace = 'settings' AND key = 'proxyEnabled'")
-      .get() as { value?: string } | undefined;
-    if (globalRow?.value) {
-      try {
-        if (JSON.parse(globalRow.value) === false) return false;
-      } catch {
-        /* malformed → treat as enabled */
-      }
-    }
-
-    // Explicit per-connection "proxy off" → direct is intended.
-    const conn = db
-      .prepare("SELECT provider, proxy_enabled FROM provider_connections WHERE id = ?")
-      .get(connectionId) as { provider?: string | null; proxy_enabled?: number } | undefined;
-    if (conn && conn.proxy_enabled === 0) return false;
-    const provider = conn?.provider ?? null;
-
-    // A proxy is assigned to this connection at some scope, but every assigned
-    // proxy is dead (the alive filter would have resolved a live one already).
-    const dead = db
-      .prepare(
-        `SELECT 1 FROM proxy_assignments a JOIN proxy_registry p ON p.id = a.proxy_id
-           WHERE ((a.scope = 'account' AND a.scope_id = ?)
-               OR (a.scope = 'provider' AND a.scope_id = ?)
-               OR (a.scope = 'global'))
-             AND NOT ${PROXY_ALIVE_PREDICATE}
-           LIMIT 1`
-      )
-      .get(connectionId, provider);
-    return !!dead;
-  } catch {
-    return false;
-  }
-}
-
-// A proxy is "alive" for resolution unless it has been explicitly marked dead
-// (by an operator or a health check). Conservative: active/null/unknown stay
-// usable so a working proxy is never stranded; only known-dead states are
-// excluded so a dead proxy stops being handed out (every request would
-// otherwise pay the timeout or leak out the host IP).
-// Resolve one scope's alive pool to a single proxy via its rotation strategy.
-// Returns the standard registry resolution shape, or null when the pool is empty
-// or every member is dead (preserving the #6246 fail-closed contract — a dead
-// pool never falls through to direct egress; the caller's guard blocks it).
-function resolveScopePoolInternal(
-  db: ReturnType<typeof getDbInstance>,
-  scope: ProxyScope,
-  levelId: string | null,
-  options: { rotationScopeId: string; matchAnyScopeId?: boolean; scopeIdFilter?: string | null }
-): ReturnType<typeof toRegistryProxyResolution> | null {
-  const rows = fetchAlivePoolRows(
-    db,
-    scope,
-    options.scopeIdFilter ?? null,
-    options.matchAnyScopeId === true
-  );
-  if (rows.length === 0) return null;
-  const picked = pickFromCandidates(db, scope, options.rotationScopeId, rows);
-  return toRegistryProxyResolution(picked, scope, levelId);
-}
-
-export async function resolveProxyForConnectionFromRegistry(connectionId: string) {
-  try {
-    const db = getDbInstance();
-
-    const account = resolveScopePoolInternal(db, "account", connectionId, {
-      rotationScopeId: connectionId,
-      scopeIdFilter: connectionId,
-    });
-    if (account) return account;
-
-    const connection = db
-      .prepare("SELECT provider FROM provider_connections WHERE id = ?")
-      .get(connectionId) as { provider?: string } | undefined;
-
-    if (connection?.provider) {
-      const provider = resolveScopePoolInternal(db, "provider", connection.provider, {
-        rotationScopeId: connection.provider,
-        scopeIdFilter: connection.provider,
-      });
-      if (provider) return provider;
-    }
-
-    const global = resolveScopePoolInternal(db, "global", null, {
-      rotationScopeId: normalizeRotationScopeId("global", null),
-      matchAnyScopeId: true,
-    });
-    if (global) return global;
-
-    return null;
-  } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : String(error);
-    if (msg.includes("no such table")) return null;
-    throw error;
-  }
-}
-
-export async function resolveProxyForScopeFromRegistry(scope: string, scopeId?: string | null) {
-  try {
-    const db = getDbInstance();
-    const normalizedScope = normalizeScope(scope);
-
-    if (normalizedScope === "global") {
-      return resolveScopePoolInternal(db, "global", null, {
-        rotationScopeId: normalizeRotationScopeId("global", null),
-        matchAnyScopeId: true,
-      });
-    }
-
-    const normalizedScopeId = scopeId || null;
-    if (!normalizedScopeId) return null;
-
-    return resolveScopePoolInternal(db, normalizedScope, normalizedScopeId, {
-      rotationScopeId: normalizeRotationScopeId(normalizedScope, normalizedScopeId),
-      scopeIdFilter: normalizedScopeId,
-    });
-  } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : String(error);
-    if (msg.includes("no such table")) return null;
-    throw error;
-  }
 }
 
 export async function migrateLegacyProxyConfigToRegistry(options?: { force?: boolean }) {
