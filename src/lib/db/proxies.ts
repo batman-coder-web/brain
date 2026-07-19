@@ -27,6 +27,11 @@ import {
   coerceProxyPayload,
   redactProxySecrets,
 } from "./proxies/mappers";
+import { isGlobalProxyEnabled, PROXY_ALIVE_PREDICATE } from "./proxies/guards";
+export {
+  hasBlockingProxyAssignment,
+  hasBlockingProxyAssignmentForProvider,
+} from "./proxies/guards";
 export { extractRelayAuth, redactProxySecrets } from "./proxies/mappers";
 import {
   normalizeRotationScopeId,
@@ -319,9 +324,14 @@ export async function createProxy(payload: ProxyPayload) {
 }
 
 /**
- * Upsert a proxy by host+port.
- * If a proxy with the same host and port already exists, update it.
- * Otherwise, create a new one. Used by the bulk import feature.
+ * Upsert a proxy by its credential tuple (host+port+username+password).
+ * If a proxy with the same host, port, username AND password already exists,
+ * update it. Otherwise, create a new one. Used by the bulk import feature.
+ *
+ * #7594: host+port alone is NOT a stable identity. Rotating residential/gateway
+ * proxies route every credential through one shared host:port, so keying only on
+ * host+port collapsed distinct-credential imports onto the first existing row
+ * (the same entry got "updated" N times instead of N entries being created).
  */
 export async function upsertProxy(payload: ProxyPayload): Promise<{
   proxy: ProxyRegistryRecord | null;
@@ -330,10 +340,14 @@ export async function upsertProxy(payload: ProxyPayload): Promise<{
   const db = getDbInstance();
   const host = (payload.host || "").trim();
   const port = Number(payload.port);
+  const username = (payload.username || "").trim();
+  const password = (payload.password || "").trim();
 
   const existing = db
-    .prepare("SELECT id FROM proxy_registry WHERE host = ? AND port = ? LIMIT 1")
-    .get(host, port) as { id?: string } | undefined;
+    .prepare(
+      "SELECT id FROM proxy_registry WHERE host = ? AND port = ? AND username = ? AND password = ? LIMIT 1"
+    )
+    .get(host, port, username, password) as { id?: string } | undefined;
 
   if (existing?.id) {
     const updated = await updateProxy(existing.id, payload);
@@ -723,6 +737,94 @@ export function hasBlockingProxyAssignment(connectionId: string): boolean {
   }
 }
 
+// A proxy is "alive" for resolution unless it has been explicitly marked dead
+// (by an operator or a health check). Conservative: active/null/unknown stay
+// usable so a working proxy is never stranded; only known-dead states are
+// excluded so a dead proxy stops being handed out (every request would
+// otherwise pay the timeout or leak out the host IP).
+// Resolve one scope's alive pool to a single proxy via its rotation strategy.
+// Returns the standard registry resolution shape, or null when the pool is empty
+// or every member is dead (preserving the #6246 fail-closed contract — a dead
+// pool never falls through to direct egress; the caller's guard blocks it).
+function resolveScopePoolInternal(
+  db: ReturnType<typeof getDbInstance>,
+  scope: ProxyScope,
+  levelId: string | null,
+  options: { rotationScopeId: string; matchAnyScopeId?: boolean; scopeIdFilter?: string | null }
+): ReturnType<typeof toRegistryProxyResolution> | null {
+  const rows = fetchAlivePoolRows(
+    db,
+    scope,
+    options.scopeIdFilter ?? null,
+    options.matchAnyScopeId === true
+  );
+  if (rows.length === 0) return null;
+  const picked = pickFromCandidates(db, scope, options.rotationScopeId, rows);
+  return toRegistryProxyResolution(picked, scope, levelId);
+}
+
+export async function resolveProxyForConnectionFromRegistry(connectionId: string) {
+  try {
+    const db = getDbInstance();
+
+    const account = resolveScopePoolInternal(db, "account", connectionId, {
+      rotationScopeId: connectionId,
+      scopeIdFilter: connectionId,
+    });
+    if (account) return account;
+
+    const connection = db
+      .prepare("SELECT provider FROM provider_connections WHERE id = ?")
+      .get(connectionId) as { provider?: string } | undefined;
+
+    if (connection?.provider) {
+      const provider = resolveScopePoolInternal(db, "provider", connection.provider, {
+        rotationScopeId: connection.provider,
+        scopeIdFilter: connection.provider,
+      });
+      if (provider) return provider;
+    }
+
+    const global = resolveScopePoolInternal(db, "global", null, {
+      rotationScopeId: normalizeRotationScopeId("global", null),
+      matchAnyScopeId: true,
+    });
+    if (global) return global;
+
+    return null;
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : String(error);
+    if (msg.includes("no such table")) return null;
+    throw error;
+  }
+}
+
+export async function resolveProxyForScopeFromRegistry(scope: string, scopeId?: string | null) {
+  try {
+    const db = getDbInstance();
+    const normalizedScope = normalizeScope(scope);
+
+    if (normalizedScope === "global") {
+      return resolveScopePoolInternal(db, "global", null, {
+        rotationScopeId: normalizeRotationScopeId("global", null),
+        matchAnyScopeId: true,
+      });
+    }
+
+    const normalizedScopeId = scopeId || null;
+    if (!normalizedScopeId) return null;
+
+    return resolveScopePoolInternal(db, normalizedScope, normalizedScopeId, {
+      rotationScopeId: normalizeRotationScopeId(normalizedScope, normalizedScopeId),
+      scopeIdFilter: normalizedScopeId,
+    });
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : String(error);
+    if (msg.includes("no such table")) return null;
+    throw error;
+  }
+}
+
 export async function migrateLegacyProxyConfigToRegistry(options?: { force?: boolean }) {
   const force = options?.force === true;
   const db = getDbInstance();
@@ -889,6 +991,9 @@ export async function bulkAssignProxyToScope(
  */
 export async function resolveProxyForProvider(providerId: string) {
   try {
+    const db = getDbInstance();
+    if (!isGlobalProxyEnabled(db)) return null;
+
     // Resolve by specificity across both storage backends. The GUI Custom tab
     // still writes provider/global proxies to the legacy config, while Saved
     // Proxy uses the registry. A registry-global fallback must not shadow a
