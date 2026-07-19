@@ -7,50 +7,69 @@
  * build the cookie/headers/body the models-discovery route needs.
  */
 
-const NOTION_APP_ORIGIN = "https://www.notion.so";
+// Browser AI surface uses app.notion.com (live capture 2026-07-19). www.notion.so
+// still works for many paths but can return a different space default / cookie
+// domain behavior — prefer the same host the web picker uses.
+const NOTION_APP_ORIGIN = "https://app.notion.com";
+const NOTION_LEGACY_ORIGIN = "https://www.notion.so";
 const NOTION_MODELS_URL = `${NOTION_APP_ORIGIN}/api/v3/getAvailableModels`;
 const NOTION_SPACES_URL = `${NOTION_APP_ORIGIN}/api/v3/getSpaces`;
 const NOTION_USER_AGENT =
-  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36";
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36";
 /** Recent Notion web client version — accepted loosely but required by some paths. */
-const NOTION_CLIENT_VERSION = "23.13.20260718.1805";
+const NOTION_CLIENT_VERSION = "23.13.20260719.0708";
 
 export type NotionDiscoveredModel = {
+  /**
+   * Catalog / OpenAI-compatible model id shown to clients.
+   * Prefer the web picker label slug (e.g. `fable-5`, `gpt-5.6-sol`) so users
+   * never have to choose Notion's internal food codenames.
+   */
   id: string;
+  /** Human label from Notion's AI picker (`modelMessage`), e.g. "Fable 5". */
   name: string;
   owned_by: string;
   supportsReasoning?: boolean;
   disabled?: boolean;
+  /**
+   * Internal Notion `model` codename for `runInferenceTranscript`
+   * (e.g. `acai-budino-high`). When omitted, `id` is the codename itself
+   * (rare; only when no display label was available).
+   */
+  notionCodename?: string;
 };
 
-/** Offline fallback when getAvailableModels is unreachable (seeded from live picker). */
+/**
+ * Offline fallback when getAvailableModels is unreachable (seeded from live picker).
+ * Catalog ids use real web-picker labels; `notionCodename` is what the API accepts.
+ */
 export const NOTION_WEB_FALLBACK_MODELS: NotionDiscoveredModel[] = [
   { id: "notion-ai", name: "Notion AI (default)", owned_by: "notion" },
-  { id: "orange-mousse", name: "GPT-5.6 Sol", owned_by: "openai" },
-  { id: "orchid-muffin", name: "GPT-5.6 Terra", owned_by: "openai" },
-  { id: "olive-jellyroll", name: "GPT-5.6 Luna", owned_by: "openai" },
-  { id: "oatmeal-cookie", name: "GPT-5.2", owned_by: "openai" },
-  { id: "oval-kumquat-medium", name: "GPT-5.4", owned_by: "openai" },
-  { id: "opal-quince-medium", name: "GPT-5.5", owned_by: "openai" },
-  { id: "oregon-grape-medium", name: "GPT-5.4 Mini", owned_by: "openai" },
-  { id: "otaheite-apple-medium", name: "GPT-5.4 Nano", owned_by: "openai" },
-  { id: "vertex-gemini-3.5-flash", name: "Gemini 3.5 Flash", owned_by: "gemini" },
-  { id: "gingerbread", name: "Gemini 3 Flash", owned_by: "gemini" },
-  { id: "galette-medium-thinking", name: "Gemini 3.1 Pro", owned_by: "gemini" },
-  { id: "almond-croissant-low", name: "Sonnet 4.6", owned_by: "anthropic" },
-  { id: "angel-cake-high", name: "Sonnet 5", owned_by: "anthropic" },
-  { id: "avocado-froyo-medium", name: "Opus 4.6", owned_by: "anthropic" },
-  { id: "apricot-sorbet-high", name: "Opus 4.7", owned_by: "anthropic" },
-  { id: "ambrosia-tart-high", name: "Opus 4.8", owned_by: "anthropic" },
-  { id: "anthropic-haiku-4.5", name: "Haiku 4.5", owned_by: "anthropic" },
-  { id: "acai-budino-high", name: "Fable 5", owned_by: "anthropic" },
-  { id: "fireworks-kimi-k2.6", name: "Kimi K2.6", owned_by: "mystery" },
-  { id: "fireworks-kimi-k2.7", name: "Kimi K2.7 Code", owned_by: "mystery" },
-  { id: "baseten-deepseek-v4-pro", name: "DeepSeek V4 Pro", owned_by: "mystery" },
-  { id: "baseten-glm-5.2", name: "GLM 5.2", owned_by: "mystery" },
-  { id: "xigua-mochi-medium", name: "Grok 4.3", owned_by: "xai" },
-  { id: "strawberry-whoopiepie", name: "Grok 4.5", owned_by: "xai" },
-  { id: "xinomavro-cake", name: "Grok Build 0.1", owned_by: "xai" },
+  { id: "gpt-5.6-sol", name: "GPT-5.6 Sol", owned_by: "openai", notionCodename: "orange-mousse" },
+  { id: "gpt-5.6-terra", name: "GPT-5.6 Terra", owned_by: "openai", notionCodename: "orchid-muffin" },
+  { id: "gpt-5.6-luna", name: "GPT-5.6 Luna", owned_by: "openai", notionCodename: "olive-jellyroll" },
+  { id: "gpt-5.2", name: "GPT-5.2", owned_by: "openai", notionCodename: "oatmeal-cookie" },
+  { id: "gpt-5.4", name: "GPT-5.4", owned_by: "openai", notionCodename: "oval-kumquat-medium" },
+  { id: "gpt-5.5", name: "GPT-5.5", owned_by: "openai", notionCodename: "opal-quince-medium" },
+  { id: "gpt-5.4-mini", name: "GPT-5.4 Mini", owned_by: "openai", notionCodename: "oregon-grape-medium" },
+  { id: "gpt-5.4-nano", name: "GPT-5.4 Nano", owned_by: "openai", notionCodename: "otaheite-apple-medium" },
+  { id: "gemini-3.5-flash", name: "Gemini 3.5 Flash", owned_by: "gemini", notionCodename: "vertex-gemini-3.5-flash" },
+  { id: "gemini-3-flash", name: "Gemini 3 Flash", owned_by: "gemini", notionCodename: "gingerbread" },
+  { id: "gemini-3.1-pro", name: "Gemini 3.1 Pro", owned_by: "gemini", notionCodename: "galette-medium-thinking" },
+  { id: "sonnet-4.6", name: "Sonnet 4.6", owned_by: "anthropic", notionCodename: "almond-croissant-low" },
+  { id: "sonnet-5", name: "Sonnet 5", owned_by: "anthropic", notionCodename: "angel-cake-high" },
+  { id: "opus-4.6", name: "Opus 4.6", owned_by: "anthropic", notionCodename: "avocado-froyo-medium" },
+  { id: "opus-4.7", name: "Opus 4.7", owned_by: "anthropic", notionCodename: "apricot-sorbet-high" },
+  { id: "opus-4.8", name: "Opus 4.8", owned_by: "anthropic", notionCodename: "ambrosia-tart-high" },
+  { id: "haiku-4.5", name: "Haiku 4.5", owned_by: "anthropic", notionCodename: "anthropic-haiku-4.5" },
+  { id: "fable-5", name: "Fable 5", owned_by: "anthropic", notionCodename: "acai-budino-high" },
+  { id: "kimi-k2.6", name: "Kimi K2.6", owned_by: "mystery", notionCodename: "fireworks-kimi-k2.6" },
+  { id: "kimi-k2.7-code", name: "Kimi K2.7 Code", owned_by: "mystery", notionCodename: "fireworks-kimi-k2.7" },
+  { id: "deepseek-v4-pro", name: "DeepSeek V4 Pro", owned_by: "mystery", notionCodename: "baseten-deepseek-v4-pro" },
+  { id: "glm-5.2", name: "GLM 5.2", owned_by: "mystery", notionCodename: "baseten-glm-5.2" },
+  { id: "grok-4.3", name: "Grok 4.3", owned_by: "xai", notionCodename: "xigua-mochi-medium" },
+  { id: "grok-4.5", name: "Grok 4.5", owned_by: "xai", notionCodename: "strawberry-whoopiepie" },
+  { id: "grok-build-0.1", name: "Grok Build 0.1", owned_by: "xai", notionCodename: "xinomavro-cake" },
 ];
 
 /** Normalize a pasted credential to a Cookie header string. */
@@ -105,8 +124,100 @@ function rowSupportsReasoning(row: Record<string, unknown>): boolean {
 }
 
 /**
+ * Slugify Notion's human picker label ("GPT-5.6 Sol" → "gpt-5.6-sol") so
+ * OpenAI-compatible clients can request a readable id as well as the food
+ * codename the runInferenceTranscript API actually needs.
+ */
+export function slugifyNotionDisplayName(name: string): string {
+  // Keep dots so versioned labels stay readable ("GPT-5.6 Sol" → "gpt-5.6-sol",
+  // not "gpt-5-6-sol"). Collapse other punctuation/spaces to single hyphens.
+  return String(name || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9.]+/g, "-")
+    .replace(/\.{2,}/g, ".")
+    .replace(/^[-.]+|[-.]+$/g, "");
+}
+
+/**
+ * Resolve the catalog id for a Notion model: prefer the web-picker label slug
+ * (`fable-5`) over the internal food codename (`acai-budino-high`).
+ */
+export function catalogIdForNotionModel(codename: string, displayName: string): string {
+  const slug = slugifyNotionDisplayName(displayName);
+  if (slug && slug !== "notion-ai") return slug;
+  return codename;
+}
+
+/** Disabled / plan-locked row from getAvailableModels (e.g. Fable 5). */
+export type NotionDisabledModelSummary = {
+  id: string;
+  name: string;
+  notionCodename: string;
+  reason: string;
+};
+
+/**
+ * Collect models Notion returned with `isDisabled: true` (not listed in the
+ * OpenAI catalog). Used for warnings — e.g. Fable 5 with
+ * `disabledReason: business_or_enterprise_plan_required`.
+ */
+export function listNotionDisabledModels(data: unknown): NotionDisabledModelSummary[] {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return [];
+  const list = (data as { models?: unknown }).models;
+  if (!Array.isArray(list)) return [];
+
+  const out: NotionDisabledModelSummary[] = [];
+  const seen = new Set<string>();
+  for (const entry of list) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const row = entry as Record<string, unknown>;
+    if (row.isDisabled !== true) continue;
+    const codename = typeof row.model === "string" ? row.model.trim() : "";
+    if (!codename || seen.has(codename)) continue;
+    seen.add(codename);
+    const name = trimmedOrFallback(row.modelMessage, codename);
+    const reason =
+      typeof row.disabledReason === "string" && row.disabledReason.trim()
+        ? row.disabledReason.trim()
+        : "disabled";
+    out.push({
+      id: catalogIdForNotionModel(codename, name),
+      name,
+      notionCodename: codename,
+      reason,
+    });
+  }
+  return out;
+}
+
+/** Human-readable warning for disabled/plan-locked models (empty when none). */
+export function formatNotionDisabledModelsWarning(
+  disabled: readonly NotionDisabledModelSummary[]
+): string {
+  if (!disabled.length) return "";
+  const parts = disabled.map((d) => {
+    const reason = d.reason.replace(/_/g, " ");
+    return `${d.name} (${reason})`;
+  });
+  return (
+    `Notion hid ${disabled.length} model(s) as unavailable for this account/workspace: ` +
+    `${parts.join("; ")}. ` +
+    `They appear in the web picker only when your plan unlocks them ` +
+    `(e.g. Fable 5 requires a Notion Business or Enterprise plan).`
+  );
+}
+
+/**
  * Parse one getAvailableModels list entry into a model, or `null` when the entry
- * should be skipped (disabled, malformed, or a duplicate id already in `seen`).
+ * should be skipped (disabled, malformed, or a duplicate already in `seen`).
+ *
+ * Plan-locked models (e.g. Fable 5 with `isDisabled: true` +
+ * `disabledReason: business_or_enterprise_plan_required`) are skipped — they
+ * cannot be used for inference. See `listNotionDisabledModels` for diagnostics.
+ *
+ * Catalog `id` is the real picker label slug; `notionCodename` is what
+ * runInferenceTranscript requires.
  */
 function parseNotionModelEntry(
   entry: unknown,
@@ -114,18 +225,41 @@ function parseNotionModelEntry(
 ): NotionDiscoveredModel | null {
   if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;
   const row = entry as Record<string, unknown>;
+  // Notion still returns plan-locked models (Fable 5) with isDisabled=true.
+  // Listing them in /v1/models would invite failed chat requests.
   if (row.isDisabled === true) return null;
 
-  const id = typeof row.model === "string" ? row.model.trim() : "";
-  if (!id || seen.has(id)) return null;
+  const codename = typeof row.model === "string" ? row.model.trim() : "";
+  if (!codename) return null;
 
-  seen.add(id);
+  const name = trimmedOrFallback(row.modelMessage, codename);
+  const catalogId = catalogIdForNotionModel(codename, name);
+
+  // Dedupe on both catalog id and codename so a second row with the same
+  // label or the same food codename is not listed twice.
+  if (seen.has(catalogId) || seen.has(codename)) return null;
+  seen.add(catalogId);
+  seen.add(codename);
+
   return {
-    id,
-    name: trimmedOrFallback(row.modelMessage, id),
+    id: catalogId,
+    name,
     owned_by: trimmedOrFallback(row.modelFamily, "notion"),
+    ...(catalogId !== codename ? { notionCodename: codename } : {}),
     ...(rowSupportsReasoning(row) ? { supportsReasoning: true } : {}),
   };
+}
+
+/**
+ * Identity helper kept for call-site stability. Catalog entries are already
+ * primary-friendly (real labels); food codenames are NOT dual-listed so
+ * `/v1/models` and the UI show "fable-5" / "Fable 5" instead of "acai-budino-high".
+ * Inference still accepts codenames via `resolveNotionCodename`.
+ */
+export function withFriendlyNotionAliases(
+  models: NotionDiscoveredModel[]
+): NotionDiscoveredModel[] {
+  return models;
 }
 
 /** Ensure a stable default id always exists for clients that still request notion-ai. */
@@ -139,8 +273,8 @@ function withDefaultNotionModel(
 
 /**
  * Parse getAvailableModels JSON into OpenAI-style model entries.
- * Skips disabled models; prefers display `modelMessage` as name and internal
- * `model` codename as id (what runInferenceTranscript expects).
+ * Skips disabled models. Catalog id = web picker label slug; name = modelMessage;
+ * notionCodename = internal food codename for runInferenceTranscript.
  */
 export function parseNotionAvailableModels(data: unknown): NotionDiscoveredModel[] {
   if (!data || typeof data !== "object" || Array.isArray(data)) return [];
@@ -154,7 +288,7 @@ export function parseNotionAvailableModels(data: unknown): NotionDiscoveredModel
     if (model) out.push(model);
   }
 
-  return withDefaultNotionModel(out, seen);
+  return withFriendlyNotionAliases(withDefaultNotionModel(out, seen));
 }
 
 export function buildNotionModelsDiscoveryHeaders(token: string): Record<string, string> {
@@ -266,7 +400,16 @@ export async function discoverNotionWebModels(opts: {
   token: string;
   fetchImpl?: typeof fetch;
   signal?: AbortSignal | null;
-}): Promise<{ models: NotionDiscoveredModel[]; spaceId: string; source: "api" }> {
+}): Promise<{
+  models: NotionDiscoveredModel[];
+  spaceId: string;
+  source: "api";
+  /** Populated when Notion returned plan-locked / disabled models (e.g. Fable 5). */
+  warning?: string;
+  disabledModels?: NotionDisabledModelSummary[];
+  /** True when spaceId came from getSpaces because cookie lacked space_id. */
+  spaceIdFromGetSpaces?: boolean;
+}> {
   const fetchImpl = opts.fetchImpl ?? fetch;
   const cookie = normalizeNotionWebCookie(opts.token);
   if (!cookie) {
@@ -274,8 +417,10 @@ export async function discoverNotionWebModels(opts: {
   }
 
   let spaceId = extractSpaceIdFromNotionCookie(cookie);
+  let spaceIdFromGetSpaces = false;
   if (!spaceId) {
     spaceId = await resolveNotionSpaceIdFromGetSpaces(cookie, fetchImpl);
+    spaceIdFromGetSpaces = !!spaceId;
   }
   if (!spaceId) {
     throw new Error(
@@ -308,12 +453,93 @@ export async function discoverNotionWebModels(opts: {
   if (models.length === 0) {
     throw new Error("getAvailableModels returned no enabled models");
   }
-  return { models, spaceId, source: "api" };
+
+  const disabledModels = listNotionDisabledModels(data);
+  const warnings: string[] = [];
+  const disabledWarning = formatNotionDisabledModelsWarning(disabledModels);
+  if (disabledWarning) warnings.push(disabledWarning);
+  if (spaceIdFromGetSpaces) {
+    warnings.push(
+      "No space_id in cookie — used first workspace from getSpaces. " +
+        "If the list differs from app.notion.com/ai, paste space_id from " +
+        "getAvailableModels → request header x-notion-space-id."
+    );
+  }
+
+  return {
+    models,
+    spaceId,
+    source: "api",
+    disabledModels,
+    spaceIdFromGetSpaces,
+    ...(warnings.length ? { warning: warnings.join(" ") } : {}),
+  };
+}
+
+/** Effective food codename for a catalog model entry. */
+export function notionCodenameOf(model: NotionDiscoveredModel): string {
+  if (!model?.id || model.id === "notion-ai") return "";
+  return (model.notionCodename || model.id).trim();
+}
+
+/**
+ * Build a reverse map of friendly labels/slugs/food-codenames → Notion food codenames.
+ * Used by the executor so clients can request either id style.
+ */
+export function buildNotionFriendlyToCodenameMap(
+  models: readonly NotionDiscoveredModel[] = NOTION_WEB_FALLBACK_MODELS
+): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const m of models) {
+    if (!m?.id || m.id === "notion-ai") continue;
+    const codename = notionCodenameOf(m);
+    if (!codename) continue;
+
+    // Catalog id (friendly slug) + its lowercase form.
+    map.set(m.id, codename);
+    map.set(m.id.toLowerCase(), codename);
+    // Food codename itself (power users / cached clients).
+    map.set(codename, codename);
+    map.set(codename.toLowerCase(), codename);
+    // Display label + slug (e.g. "Fable 5" / "fable-5").
+    if (m.name) {
+      map.set(m.name.toLowerCase(), codename);
+      const slug = slugifyNotionDisplayName(m.name);
+      if (slug) map.set(slug, codename);
+    }
+  }
+  return map;
+}
+
+/**
+ * Normalize a client model id to the codename Notion's transcript API expects.
+ * Accepts provider prefixes (notion-web/, nw/), food codenames, display names,
+ * and slugified labels (fable-5, gpt-5.6-sol).
+ */
+export function resolveNotionCodename(
+  model: string | undefined | null,
+  extraModels: readonly NotionDiscoveredModel[] = []
+): string {
+  let m = typeof model === "string" ? model.trim() : "";
+  if (!m || m === "notion-ai") return "";
+  // Strip provider prefixes added by /v1/models catalog.
+  if (m.startsWith("notion-web/")) m = m.slice("notion-web/".length);
+  else if (m.startsWith("nw/")) m = m.slice(3);
+  if (!m || m === "notion-ai") return "";
+
+  const map = buildNotionFriendlyToCodenameMap([
+    ...NOTION_WEB_FALLBACK_MODELS,
+    ...extraModels,
+  ]);
+  // Unknown ids pass through as-is so a freshly discovered codename still works
+  // before the fallback table is updated.
+  return map.get(m) || map.get(m.toLowerCase()) || map.get(slugifyNotionDisplayName(m)) || m;
 }
 
 export {
   NOTION_MODELS_URL,
   NOTION_SPACES_URL,
   NOTION_APP_ORIGIN,
+  NOTION_LEGACY_ORIGIN,
   NOTION_CLIENT_VERSION,
 };
