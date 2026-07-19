@@ -224,7 +224,16 @@ function getNoAuthCandidates(
  *
  * Unknown candidates resolve through getTokenLimit()'s fallback chain, so a
  * non-empty pool always yields a positive contextLength.
+ *
+ * maxOutputTokens has no equivalent registry-wide fallback chain (unlike
+ * contextLength via getTokenLimit) — some families (e.g. locally-hosted
+ * llama variants) have no curated maxOutputTokens capability data at all.
+ * Advertising 0/null here has the same client-side fallout as an empty
+ * contextLength (disabled auto-compaction), so fall back to a conservative
+ * generic default once we know the pool is non-empty.
  */
+const GENERIC_MAX_OUTPUT_TOKENS_FALLBACK = 4096;
+
 export function computeAdvertisedLimits(candidates: Array<{ provider: string; model: string }>): {
   contextLength: number | null;
   maxOutputTokens: number | null;
@@ -247,6 +256,9 @@ export function computeAdvertisedLimits(candidates: Array<{ provider: string; mo
     if (typeof output === "number" && Number.isFinite(output) && output > 0) {
       maxOutputTokens = maxOutputTokens === null ? output : Math.max(maxOutputTokens, output);
     }
+  }
+  if (maxOutputTokens === null) {
+    maxOutputTokens = GENERIC_MAX_OUTPUT_TOKENS_FALLBACK;
   }
   return { contextLength, maxOutputTokens };
 }
